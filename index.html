@@ -9,6 +9,7 @@
     .scrollbar-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 6px; }
     .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
   </style>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.min.js"></script>
 </head>
 <body class="min-h-screen bg-slate-50 text-slate-800">
   <header class="bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 text-white">
@@ -42,9 +43,14 @@
           <button id="disconnectBtn" class="px-4 py-2 rounded-lg bg-slate-100 border border-slate-300 hover:bg-slate-200 hidden">Disconnect</button>
         </div>
       </div>
-      <div class="mt-3 text-sm">
-        <div id="status" class="font-medium text-slate-700">Status: Not connected</div>
-        <div id="peerInfo" class="text-slate-600"></div>
+      <div class="mt-3 text-sm flex items-center justify-between bg-slate-50 p-3 rounded-lg border border-slate-200">
+        <div>
+          <div id="status" class="font-medium text-slate-800">Status: Not connected</div>
+          <div id="peerInfo" class="text-slate-600 mt-0.5"></div>
+        </div>
+        <div id="qrContainer" class="hidden cursor-pointer hover:opacity-80 transition-opacity shadow-sm border border-slate-200 rounded-md bg-white p-1" title="Enlarge QR Code">
+          <canvas id="qrCanvasSmall" class="w-12 h-12"></canvas>
+        </div>
       </div>
       <p class="mt-2 text-xs text-slate-500">Tip: Open this page on two devices, select Host on one and Join on the other, use the same 4-digit code, then Connect.</p>
     </section>
@@ -64,13 +70,22 @@
           </div>
           <div class="mt-2 text-xs text-slate-500">Note: localStorage is limited (~5-10MB). Large files will be kept in memory for this session only.</div>
         </div>
-        <div class="md:col-span-1 bg-slate-50 rounded-lg p-3 border border-slate-200">
+        <div class="md:col-span-1 bg-slate-50 rounded-lg p-3 border border-slate-200 flex flex-col">
           <div class="flex items-center justify-between mb-2">
-            <div class="text-sm font-semibold">Local Storage</div>
-            <button id="clearAll" class="text-xs px-2 py-1 rounded bg-slate-200 hover:bg-slate-300">Clear</button>
+            <div class="text-sm font-semibold">Staged Files</div>
+            <button id="clearAll" class="text-xs px-2 py-1 rounded bg-slate-200 hover:bg-slate-300 text-slate-700">Clear All</button>
           </div>
-          <div class="text-xs text-slate-600">Used: <span id="lsUsed">0</span> / <span id="lsMax">approx 5 MB</span></div>
-          <div id="fileList" class="mt-2 max-h-56 overflow-auto scrollbar-thin"></div>
+          <div class="flex items-center justify-between text-xs text-slate-600 mb-2">
+            <div>Used: <span id="lsUsed">0</span> / <span id="lsMax">approx 5 MB</span></div>
+          </div>
+          <div class="flex items-center justify-between mb-2 bg-slate-200 p-2 rounded">
+            <label class="flex items-center gap-2 text-sm font-medium cursor-pointer">
+              <input type="checkbox" id="selectAllFiles" class="accent-indigo-600">
+              Select All
+            </label>
+            <div class="text-xs font-medium text-slate-700"><span id="selectedCount">0</span> / <span id="totalCount">0</span> files</div>
+          </div>
+          <div id="fileList" class="flex-1 overflow-auto max-h-64 scrollbar-thin space-y-2"></div>
         </div>
       </div>
     </section>
@@ -151,31 +166,54 @@
       $('#lsUsed').textContent = formatBytes(used);
     }
 
+    function updateSelectedCount() {
+      const total = $$('.file-check').length;
+      const selected = $$('.file-check:checked').length;
+      const selectedCountEl = $('#selectedCount');
+      const totalCountEl = $('#totalCount');
+      const selectAllEl = $('#selectAllFiles');
+      
+      if (selectedCountEl) selectedCountEl.textContent = selected;
+      if (totalCountEl) totalCountEl.textContent = total;
+      
+      if (selectAllEl) {
+        selectAllEl.checked = total > 0 && selected === total;
+        selectAllEl.indeterminate = selected > 0 && selected < total;
+      }
+    }
+
     function renderFileList() {
       const meta = loadMeta();
       const list = $('#fileList');
       list.innerHTML = '';
       if (meta.length === 0) {
-        list.innerHTML = '<div class="text-slate-500 text-sm">No files staged.</div>';
+        list.innerHTML = '<div class="text-slate-500 text-sm p-2 text-center bg-white rounded border border-dashed border-slate-300">No files staged.</div>';
+        updateSelectedCount();
         return;
       }
       meta.forEach(m => {
         const row = document.createElement('div');
-        row.className = 'flex items-center gap-2 p-2 bg-white border border-slate-200 rounded mb-2';
+        row.className = 'flex items-center gap-2 p-2 bg-white border border-slate-200 rounded transition hover:border-indigo-300 shadow-sm';
         row.innerHTML = `
-          <input type="checkbox" class="file-check accent-indigo-600" data-id="${m.id}">
-          <div class="flex-1 min-w-0">
-            <div class="truncate font-medium text-sm">${m.name}</div>
+          <input type="checkbox" class="file-check accent-indigo-600 cursor-pointer w-4 h-4 flex-shrink-0" data-id="${m.id}">
+          <div class="flex-1 min-w-0 cursor-pointer" onclick="this.previousElementSibling.click()">
+            <div class="truncate font-medium text-sm text-slate-700" title="${m.name}">${m.name}</div>
             <div class="text-xs text-slate-500">${formatBytes(m.size)} · ${m.storage === 'localStorage' ? 'localStorage' : 'memory'}${m.chunks ? ` · ${m.chunks} chunk(s)` : ''}</div>
           </div>
-          <button class="px-2 py-1 text-xs rounded bg-slate-100 border border-slate-200 hover:bg-slate-200" data-remove="${m.id}">Remove</button>
+          <button class="px-2 py-1 text-xs font-medium rounded bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 flex-shrink-0" data-remove="${m.id}">Remove</button>
         `;
         list.appendChild(row);
       });
       list.addEventListener('click', (e) => {
         const id = e.target.getAttribute('data-remove');
         if (id) removeFile(id);
-      }, { once: true });
+      });
+      list.addEventListener('change', (e) => {
+        if (e.target.classList.contains('file-check')) {
+          updateSelectedCount();
+        }
+      });
+      updateSelectedCount();
     }
 
     function removeFile(id) {
@@ -208,8 +246,16 @@
     async function stageFiles(files) {
       const meta = loadMeta();
       for (const file of files) {
+        if (!file || !file.size) continue; // Skip empty files or directories
         const id = crypto.randomUUID();
-        const arr = await fileToArrayBuffer(file);
+        let arr;
+        try {
+          arr = await fileToArrayBuffer(file);
+        } catch (err) {
+          console.error(`Failed to read file ${file.name}:`, err);
+          alert(`Failed to read ${file.name}. It might be a folder or inaccessible.`);
+          continue;
+        }
         // Try to store as base64 in localStorage in chunks if space allows
         const b64 = utf8ToB64(arr);
         const b64Bytes = b64.length;
@@ -385,6 +431,29 @@
         peer.on('open', (openedId) => {
           setStatus('Waiting for connection...', 'Code: ' + code + ' (share this!)');
           reconnectAttempts = 0;
+          
+          // Generate QR
+          if (typeof QRCode !== 'undefined') {
+            const joinUrl = new URL(window.location.href);
+            joinUrl.searchParams.set('mode', 'join');
+            joinUrl.searchParams.set('code', code);
+            
+            QRCode.toCanvas($('#qrCanvasSmall'), joinUrl.toString(), {
+              width: 48,
+              margin: 1,
+              color: { dark: '#1e293b', light: '#ffffff' }
+            }, (err) => {
+              if (!err) $('#qrContainer').classList.remove('hidden');
+            });
+            
+            QRCode.toDataURL(joinUrl.toString(), {
+              width: 512,
+              margin: 2,
+              color: { dark: '#1e293b', light: '#ffffff' }
+            }, (err, url) => {
+              if (!err) $('#qrModalImg').src = url;
+            });
+          }
         });
         
         peer.on('connection', (c) => {
@@ -456,6 +525,7 @@
       reconnectAttempts = 0;
       setConnectedUI(false);
       setStatus('Not connected');
+      $('#qrContainer').classList.add('hidden');
     }
 
     // --------- Messaging / Streaming ---------
@@ -478,47 +548,52 @@
         return;
       }
       
+      const transferId = crypto.randomUUID();
+      const progId = 'prog-' + transferId;
+      
       try {
         // metadata
-        sendJson({ t: 'meta', id: metaItem.id, name: metaItem.name, size: metaItem.size, type: metaItem.type });
+        sendJson({ t: 'meta', id: transferId, name: metaItem.name, size: metaItem.size, type: metaItem.type });
         
         // streaming chunks
         let seq = 0;
         const iterator = getFileDataSource(metaItem);
         let sentBytes = 0;
         const totalBytes = metaItem.size;
-        const progId = 'prog-' + metaItem.id;
-        ensureProgress(progId, `Sending: ${metaItem.name}`);
+        
+        ensureProgress(progId, `Sending: ${metaItem.name}`, metaItem.id);
 
         for await (const b64 of iterator) {
           // Check connection is still open
           if (!conn || !conn.open) {
             setStatus('Connection lost during transfer');
+            updateProgress(progId, -1); // -1 means error
             break;
           }
           
           // Backpressure handling
-          const bufLimit = 8 * 1024 * 1024; // 8MB backpressure threshold
+          const bufLimit = 2 * 1024 * 1024; // 2MB backpressure threshold for better cross-browser stability
           let waitCount = 0;
-          while (conn?.peerConnection?.sctp && conn.peerConnection.sctp.bufferedAmount > bufLimit && waitCount < 100) {
+          while (conn?.peerConnection?.sctp && conn.peerConnection.sctp.bufferedAmount > bufLimit && waitCount < 1000) {
             await sleep(50);
             waitCount++;
           }
           
-          sendJson({ t: 'chunk', id: metaItem.id, seq, data: b64 });
+          sendJson({ t: 'chunk', id: transferId, seq, data: b64 });
           
           // Estimate bytes from base64 payload (3/4 ratio)
           const estBytes = Math.floor(b64.length * 0.75);
           sentBytes += estBytes;
-          updateProgress(progId, Math.min(100, Math.floor((sentBytes / totalBytes) * 100)));
+          updateProgress(progId, Math.min(99, Math.floor((sentBytes / totalBytes) * 100)));
           seq++;
         }
         
-        sendJson({ t: 'end', id: metaItem.id });
+        sendJson({ t: 'end', id: transferId });
         updateProgress(progId, 100);
       } catch (err) {
         console.error('Error sending file:', err);
         setStatus('Error sending file', String(err));
+        updateProgress(progId, -1); // error state
       }
     }
 
@@ -586,46 +661,89 @@
       }
     }
 
-    function ensureProgress(id, label) {
+    function ensureProgress(id, label, metaId = null) {
       let el = document.getElementById(id);
       if (el) return;
       const wrap = document.createElement('div');
       wrap.id = id;
-      wrap.className = 'w-full';
+      wrap.className = 'w-full bg-white border border-slate-200 rounded p-3 mb-2 shadow-sm transition-all';
       wrap.innerHTML = `
-        <div class="text-sm mb-1">${label}</div>
-        <div class="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
-          <div class="h-2 bg-emerald-500 rounded-full transition-all" style="width:0%"></div>
+        <div class="flex justify-between items-center mb-2">
+          <div class="text-sm font-medium text-slate-700 label-text truncate pr-2" title="${label}">${label}</div>
+          <div class="text-xs font-semibold text-slate-500 pct-text w-10 text-right">0%</div>
+        </div>
+        <div class="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden mb-2 border border-slate-200">
+          <div class="h-full bg-emerald-500 rounded-full transition-all duration-300 ease-out bar-fill" style="width:0%"></div>
+        </div>
+        <div class="flex justify-end hidden action-area">
+          ${metaId ? `<button class="px-3 py-1 text-xs rounded bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 font-medium send-again-btn" data-id="${metaId}">Send Again</button>` : ''}
         </div>`;
-      $('#progressArea').appendChild(wrap);
+      $('#progressArea').prepend(wrap); // Newest on top
     }
     
     function updateProgress(id, percent) {
       const el = document.getElementById(id);
       if (!el) return;
-      const bar = el.querySelector('div > div');
+      
+      const bar = el.querySelector('.bar-fill');
+      const pctText = el.querySelector('.pct-text');
+      const labelText = el.querySelector('.label-text');
+      const actionArea = el.querySelector('.action-area');
+      
+      if (percent < 0) {
+        // Error state
+        if (bar) bar.className = 'h-full bg-red-500 rounded-full transition-all bar-fill';
+        if (bar) bar.style.width = '100%';
+        if (pctText) pctText.textContent = 'Err';
+        if (labelText) {
+           labelText.textContent = labelText.textContent.replace('Sending:', 'Failed:').replace('Receiving:', 'Failed:');
+           labelText.classList.replace('text-slate-700', 'text-red-600');
+        }
+        if (actionArea && actionArea.innerHTML.trim() !== '') actionArea.classList.remove('hidden');
+        return;
+      }
+      
       if (bar) bar.style.width = percent + '%';
+      if (pctText) pctText.textContent = percent + '%';
+      
+      if (percent >= 100 && !el.dataset.completed) {
+         el.dataset.completed = 'true';
+         if (bar) bar.className = 'h-full bg-indigo-500 rounded-full transition-all duration-300 ease-out bar-fill';
+         if (labelText) {
+             if (labelText.textContent.startsWith('Sending:')) {
+                 labelText.textContent = labelText.textContent.replace('Sending:', 'Sent ✓');
+                 labelText.classList.replace('text-slate-700', 'text-indigo-700');
+             } else if (labelText.textContent.startsWith('Receiving:')) {
+                 labelText.textContent = labelText.textContent.replace('Receiving:', 'Received ✓');
+                 labelText.classList.replace('text-slate-700', 'text-indigo-700');
+             }
+         }
+         if (actionArea && actionArea.innerHTML.trim() !== '') {
+             actionArea.classList.remove('hidden');
+         }
+      }
     }
     
     function showReceivedFile(name, blob) {
       const url = URL.createObjectURL(blob);
       const row = document.createElement('div');
-      row.className = 'flex items-center gap-2 p-2 bg-white border border-emerald-200 rounded mb-2';
+      row.className = 'flex items-center gap-3 p-3 bg-white border border-emerald-200 rounded shadow-sm mb-2 hover:border-emerald-300 transition-colors';
       row.innerHTML = `
-        <div class="flex-1">
-          <div class="font-medium text-sm">✓ ${name}</div>
+        <div class="text-2xl opacity-80">📄</div>
+        <div class="flex-1 min-w-0">
+          <div class="font-medium text-sm truncate text-emerald-800">✓ ${name}</div>
           <div class="text-xs text-slate-500">Received · ${formatBytes(blob.size)}</div>
         </div>
-        <a href="${url}" download="${name}" class="px-3 py-1 text-sm rounded bg-indigo-600 text-white hover:bg-indigo-700">Download</a>
+        <a href="${url}" download="${name}" class="px-3 py-1.5 text-xs font-medium rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 flex-shrink-0 text-center">Redownload</a>
       `;
       const area = $('#receivedArea');
       if (!area.querySelector('h3')) {
         const h = document.createElement('h3');
         h.textContent = 'Received Files';
-        h.className = 'font-semibold mb-2';
+        h.className = 'font-semibold mb-2 text-slate-800';
         area.appendChild(h);
       }
-      area.appendChild(row);
+      area.prepend(row); // Show newest on top
     }
     
     function autoDownloadBlob(blob, filename) {
@@ -641,9 +759,64 @@
 
     // --------- UI Events ---------
     window.addEventListener('DOMContentLoaded', () => {
+      // URL Parameters logic
+      const urlParams = new URLSearchParams(window.location.search);
+      const urlMode = urlParams.get('mode');
+      const urlCode = urlParams.get('code');
+      
+      if (urlMode === 'join' && urlCode) {
+        const joinRadio = $('input[name="mode"][value="join"]');
+        if (joinRadio) {
+          joinRadio.checked = true;
+          isHost = false;
+        }
+        $('#code').value = urlCode;
+      }
+
+      // QR Modal Events
+      $('#qrContainer').addEventListener('click', () => {
+        const modal = $('#qrModal');
+        modal.classList.remove('hidden');
+        // trigger reflow
+        void modal.offsetWidth;
+        modal.classList.remove('opacity-0');
+      });
+
+      $('#closeQrModal').addEventListener('click', () => {
+        const modal = $('#qrModal');
+        modal.classList.add('opacity-0');
+        setTimeout(() => modal.classList.add('hidden'), 300);
+      });
+      
+      $('#qrModal').addEventListener('click', (e) => {
+        if (e.target.id === 'qrModal') {
+          $('#closeQrModal').click();
+        }
+      });
+
       renderFileList();
       updateLsUsageUI();
       $('#lsMax').textContent = 'approx ' + formatBytes(MAX_LOCALSTORAGE_APPROX);
+
+      $('#selectAllFiles').addEventListener('change', (e) => {
+        const checked = e.target.checked;
+        $$('.file-check').forEach(cb => { cb.checked = checked; });
+        updateSelectedCount();
+      });
+
+      $('#progressArea').addEventListener('click', async (e) => {
+        if (e.target.classList.contains('send-again-btn')) {
+          const id = e.target.getAttribute('data-id');
+          if (id) {
+            const meta = loadMeta().find(m => m.id === id);
+            if (meta) {
+              await sendBase64Chunked(meta);
+            } else {
+              alert('File is no longer staged. Please stage it again.');
+            }
+          }
+        }
+      });
 
       // Mode switching
       $$('input[name="mode"]').forEach(r => r.addEventListener('change', () => {
@@ -742,4 +915,11 @@
   </script>
 
 
+  <!-- QR Modal -->
+  <div id="qrModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 hidden opacity-0 transition-opacity duration-300">
+    <div class="relative w-64 h-64 sm:w-80 sm:h-80 mx-4 flex flex-col items-center">
+      <button id="closeQrModal" class="absolute -top-12 -right-4 sm:-right-8 text-white text-4xl font-bold hover:text-slate-300 transition-colors">&times;</button>
+      <img id="qrModalImg" class="w-full h-full object-contain rounded-xl" />
+    </div>
+  </div>
 </body></html>
